@@ -54,12 +54,16 @@ OK and Cancel. Verify persistence by reopening the dialog and checking the field
 `_devmode_for()` must never mutate the stored DEVMODE: it works on a fresh buffer from
 `_devmode_copy()` (driver DEVMODE + user's settings merged in via `DM_IN_BUFFER|DM_OUT_BUFFER`),
 otherwise a print silently resets the user's dialog choices (orientation reverting to Portrait was
-the symptom). The stored DEVMODEs live in process memory only, so any persistence check must happen
-within a single app session - restarting the exe legitimately falls back to driver defaults.
+the symptom). Selections are also persisted across restarts: `export_settings()` writes the DEVMODE
+fields into `ayarlar.json` under `yazici_ayarlari.<printer>` (e.g. `Orientation: 2` = Landscape) and
+`restore_settings()` reapplies them when the printer is selected, so restart-persistence can be
+cross-checked from the JSON instead of only from the dialog. When a user selection exists,
+`_devmode_for()` returns it untouched (no `DMPAPER_USER`/portrait forcing); the custom 29x14 paper
+path only runs on a clean state, so delete `ayarlar.json` to test it.
 
 ## App state
 Settings/last values live in `%APPDATA%\BarkodEtiket\ayarlar.json`
-(keys: `etiket`, `grup_no`, `referans_no`, `yazici`, `adet`, `ozel_kagit`, `kaydir_x_mm`, `kaydir_y_mm`).
+(keys: `etiket`, `grup_no`, `referans_no`, `yazici`, `adet`, `ozel_kagit`, `yazici_ayarlari`).
 Delete the file for a clean-start test - but close any running instance FIRST, because the app
 rewrites the file in `WM_DELETE_WINDOW` on exit.
 
