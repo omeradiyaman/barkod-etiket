@@ -89,8 +89,7 @@ class BarkodApp(tk.Tk):
         self.settings = LabelSettings.from_dict(state.get("etiket", {}))
         self.copies = tk.IntVar(value=int(state.get("adet", 1)))
         self.custom_paper = tk.BooleanVar(value=bool(state.get("ozel_kagit", True)))
-        self.offset_x = tk.DoubleVar(value=float(state.get("kaydir_x_mm", 0.0)))
-        self.offset_y = tk.DoubleVar(value=float(state.get("kaydir_y_mm", 0.0)))
+        self.printer_settings: dict[str, dict] = dict(state.get("yazici_ayarlari", {}))
         self.group_var = tk.StringVar(value=state.get("grup_no", "132132dfaf"))
         self.ref_var = tk.StringVar(value=state.get("referans_no", "RFXD-DSAFDSA-DSAFDSA"))
         self.printer_var = tk.StringVar()
@@ -222,16 +221,8 @@ class BarkodApp(tk.Tk):
             variable=self.custom_paper,
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        nudge = ttk.Frame(print_card, style="Card.TFrame")
-        nudge.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Label(nudge, text="Kaydirma X/Y (mm)", style="Card.TLabel").pack(side="left")
-        ttk.Spinbox(nudge, from_=-10, to=10, increment=0.5, width=5,
-                    textvariable=self.offset_x).pack(side="left", padx=(6, 3))
-        ttk.Spinbox(nudge, from_=-10, to=10, increment=0.5, width=5,
-                    textvariable=self.offset_y).pack(side="left")
-
         ttk.Button(print_card, text="Yazdir", style="Accent.TButton", command=self.print_label).grid(
-            row=5, column=0, columnspan=2, sticky="ew", pady=(10, 0)
+            row=4, column=0, columnspan=2, sticky="ew", pady=(10, 0)
         )
         print_card.columnconfigure(0, weight=1)
         right.columnconfigure(0, weight=1)
@@ -250,11 +241,24 @@ class BarkodApp(tk.Tk):
         if chosen not in printers and printers:
             chosen = printers[0]
         self.printer_var.set(chosen or "")
+        self._restore_printer_settings()
         self._refresh_printer_dpi()
         self.printer_box.bind("<<ComboboxSelected>>", lambda _e: self._on_printer_change())
 
     def _on_printer_change(self) -> None:
+        self._restore_printer_settings()
         self._refresh_printer_dpi()
+
+    def _restore_printer_settings(self) -> None:
+        """Onceki oturumda bu yazici icin secilen ayarlari geri yukler."""
+        printer = self.printer_var.get()
+        values = self.printer_settings.get(printer)
+        if winprint is None or not printer or not values:
+            return
+        try:
+            winprint.restore_settings(printer, values)
+        except Exception:
+            pass
         self.refresh_preview()
 
     def _refresh_printer_dpi(self) -> None:
@@ -281,10 +285,17 @@ class BarkodApp(tk.Tk):
     def _printer_settings(self) -> None:
         if winprint is None or not self.printer_var.get():
             return
+        printer = self.printer_var.get()
         try:
-            winprint.open_printer_settings(self.printer_var.get(), self.winfo_id())
+            winprint.open_printer_settings(printer, self.winfo_id())
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Yazici ayarlari acilamadi:\n{exc}")
+            return
+        values = winprint.export_settings(printer)
+        if values:
+            self.printer_settings[printer] = values
+            self.status_var.set(f"Yazici ayarlari alindi: {printer}")
+        self._refresh_printer_dpi()
 
     def refresh_preview(self) -> None:
         for adjust in ADJUSTMENTS:
@@ -335,8 +346,6 @@ class BarkodApp(tk.Tk):
                 self.settings.height_mm,
                 winprint.PrintOptions(
                     copies=max(1, int(self.copies.get() or 1)),
-                    offset_x_mm=float(self.offset_x.get() or 0),
-                    offset_y_mm=float(self.offset_y.get() or 0),
                     set_custom_paper=bool(self.custom_paper.get()),
                 ),
             )
@@ -354,8 +363,7 @@ class BarkodApp(tk.Tk):
                 "yazici": self.printer_var.get(),
                 "adet": int(self.copies.get() or 1),
                 "ozel_kagit": bool(self.custom_paper.get()),
-                "kaydir_x_mm": float(self.offset_x.get() or 0),
-                "kaydir_y_mm": float(self.offset_y.get() or 0),
+                "yazici_ayarlari": self.printer_settings,
             }
         )
         self.destroy()

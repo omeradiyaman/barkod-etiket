@@ -56,8 +56,6 @@ _gdi32.DeleteDC.restype = wintypes.BOOL
 @dataclass
 class PrintOptions:
     copies: int = 1
-    offset_x_mm: float = 0.0
-    offset_y_mm: float = 0.0
     set_custom_paper: bool = True
 
 
@@ -74,6 +72,26 @@ def default_printer() -> str:
 
 
 _user_devmodes: dict[str, object] = {}
+
+# Yazici penceresinden secilen ve oturumlar arasi saklanabilen DEVMODE alanlari.
+_PERSISTED_FIELDS: dict[str, int] = {
+    name: getattr(win32con, flag)
+    for name, flag in (
+        ("Orientation", "DM_ORIENTATION"),
+        ("PaperSize", "DM_PAPERSIZE"),
+        ("PaperWidth", "DM_PAPERWIDTH"),
+        ("PaperLength", "DM_PAPERLENGTH"),
+        ("Scale", "DM_SCALE"),
+        ("Copies", "DM_COPIES"),
+        ("DefaultSource", "DM_DEFAULTSOURCE"),
+        ("PrintQuality", "DM_PRINTQUALITY"),
+        ("YResolution", "DM_YRESOLUTION"),
+        ("Color", "DM_COLOR"),
+        ("Duplex", "DM_DUPLEX"),
+        ("MediaType", "DM_MEDIATYPE"),
+    )
+    if hasattr(win32con, flag)
+}
 
 
 def _open_printer(printer_name: str):
@@ -142,11 +160,60 @@ def open_printer_settings(printer_name: str, hwnd: int = 0) -> None:
         _user_devmodes[printer_name] = devmode
 
 
+def export_settings(printer_name: str) -> dict[str, int]:
+    """Kullanicinin sectigi yazici ayarlarini saklanabilir hale getirir."""
+    devmode = _user_devmodes.get(printer_name)
+    if devmode is None:
+        return {}
+    values: dict[str, int] = {}
+    for name, flag in _PERSISTED_FIELDS.items():
+        if not devmode.Fields & flag:
+            continue
+        try:
+            values[name] = int(getattr(devmode, name))
+        except Exception:
+            pass
+    return values
+
+
+def restore_settings(printer_name: str, values: dict[str, int]) -> None:
+    """Onceki oturumda secilen yazici ayarlarini geri yukler."""
+    if not values:
+        return
+    handle = _open_printer(printer_name)
+    try:
+        devmode = win32print.GetPrinter(handle, 2)["pDevMode"]
+    except Exception:
+        return
+    finally:
+        win32print.ClosePrinter(handle)
+    if devmode is None:
+        return
+    applied = False
+    for name, flag in _PERSISTED_FIELDS.items():
+        if name not in values:
+            continue
+        try:
+            setattr(devmode, name, int(values[name]))
+        except Exception:
+            continue
+        devmode.Fields |= flag
+        applied = True
+    if applied:
+        _user_devmodes[printer_name] = devmode
+
+
 def _devmode_for(printer_name: str, width_mm: float, height_mm: float):
-    """Yaziciya ozel kagit olcusunu (0.1 mm birimiyle) bildiren DEVMODE."""
+    """Yaziciya ozel kagit olcusunu (0.1 mm birimiyle) bildiren DEVMODE.
+
+    Kullanici yazici penceresinden kendi kagit/yon secimini yaptiysa o secim
+    korunur; ozel olcu yalnizca kullanici bir sey secmediginde uygulanir.
+    """
     devmode = _devmode_copy(printer_name)
     if devmode is None:
         return None
+    if printer_name in _user_devmodes:
+        return devmode
     devmode.PaperSize = DMPAPER_USER
     devmode.PaperWidth = int(round(width_mm * 10))
     devmode.PaperLength = int(round(height_mm * 10))
@@ -155,9 +222,8 @@ def _devmode_for(printer_name: str, width_mm: float, height_mm: float):
         | win32con.DM_PAPERWIDTH
         | win32con.DM_PAPERLENGTH
     )
-    if printer_name not in _user_devmodes:
-        devmode.Orientation = win32con.DMORIENT_PORTRAIT
-        devmode.Fields |= win32con.DM_ORIENTATION
+    devmode.Orientation = win32con.DMORIENT_PORTRAIT
+    devmode.Fields |= win32con.DM_ORIENTATION
     return devmode
 
 
@@ -208,8 +274,6 @@ def print_label(
         image = render_at_dpi(dpi_x).convert("RGB")
         target_w = max(int(round(width_mm / MM_PER_INCH * dpi_x)), 1)
         target_h = max(int(round(height_mm / MM_PER_INCH * dpi_y)), 1)
-        off_x = int(round(options.offset_x_mm / MM_PER_INCH * dpi_x))
-        off_y = int(round(options.offset_y_mm / MM_PER_INCH * dpi_y))
 
         doc = _DOCINFO(
             cbSize=ctypes.sizeof(_DOCINFO),
@@ -225,7 +289,7 @@ def print_label(
             for _ in range(max(options.copies, 1)):
                 if _gdi32.StartPage(hdc) <= 0:
                     raise RuntimeError("Sayfa baslatilamadi (StartPage).")
-                dib.draw(hdc, (off_x, off_y, off_x + target_w, off_y + target_h))
+                dib.draw(hdc, (0, 0, target_w, target_h))
                 if _gdi32.EndPage(hdc) <= 0:
                     raise RuntimeError("Sayfa sonlandirilamadi (EndPage).")
         except Exception:
