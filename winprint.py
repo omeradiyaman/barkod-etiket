@@ -98,6 +98,27 @@ def _current_devmode(printer_name: str):
         win32print.ClosePrinter(handle)
 
 
+def _devmode_copy(printer_name: str):
+    """Kullanicinin secimlerini tasiyan, uzerinde oynanabilir yeni DEVMODE.
+
+    Saklanan DEVMODE dogrudan degistirilirse kullanicinin yazici
+    penceresindeki secimleri her baskida bozulur; bu yuzden surucuden yeni
+    bir tampon alinip kullanici ayarlari onun uzerine islenir.
+    """
+    handle = _open_printer(printer_name)
+    try:
+        devmode = win32print.GetPrinter(handle, 2)["pDevMode"]
+        user_devmode = _user_devmodes.get(printer_name)
+        if devmode is not None and user_devmode is not None:
+            win32print.DocumentProperties(
+                0, handle, printer_name, devmode, user_devmode,
+                win32con.DM_IN_BUFFER | win32con.DM_OUT_BUFFER,
+            )
+        return devmode
+    finally:
+        win32print.ClosePrinter(handle)
+
+
 def open_printer_settings(printer_name: str, hwnd: int = 0) -> None:
     """Yazicinin standart Windows ozellikler penceresini acar.
 
@@ -123,19 +144,20 @@ def open_printer_settings(printer_name: str, hwnd: int = 0) -> None:
 
 def _devmode_for(printer_name: str, width_mm: float, height_mm: float):
     """Yaziciya ozel kagit olcusunu (0.1 mm birimiyle) bildiren DEVMODE."""
-    devmode = _current_devmode(printer_name)
+    devmode = _devmode_copy(printer_name)
     if devmode is None:
         return None
     devmode.PaperSize = DMPAPER_USER
     devmode.PaperWidth = int(round(width_mm * 10))
     devmode.PaperLength = int(round(height_mm * 10))
-    devmode.Orientation = win32con.DMORIENT_PORTRAIT
     devmode.Fields |= (
         win32con.DM_PAPERSIZE
         | win32con.DM_PAPERWIDTH
         | win32con.DM_PAPERLENGTH
-        | win32con.DM_ORIENTATION
     )
+    if printer_name not in _user_devmodes:
+        devmode.Orientation = win32con.DMORIENT_PORTRAIT
+        devmode.Fields |= win32con.DM_ORIENTATION
     return devmode
 
 
@@ -144,7 +166,7 @@ def _create_dc(printer_name: str, width_mm: float, height_mm: float, custom_pape
         devmode = (
             _devmode_for(printer_name, width_mm, height_mm)
             if custom_paper
-            else _user_devmodes.get(printer_name)
+            else _devmode_copy(printer_name)
         )
         if devmode is not None:
             return win32gui.CreateDC("WINSPOOL", printer_name, devmode)
