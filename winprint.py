@@ -73,25 +73,57 @@ def default_printer() -> str:
         return ""
 
 
-def open_printer_settings(printer_name: str, hwnd: int = 0) -> None:
-    """Yazicinin standart Windows ozellikler penceresini acar."""
-    handle = win32print.OpenPrinter(printer_name)
+_user_devmodes: dict[str, object] = {}
+
+
+def _open_printer(printer_name: str):
+    """Yaziciyi acar; tam yetki verilmezse okuma yetkisiyle devam eder."""
     try:
-        win32print.DocumentProperties(
-            hwnd, handle, printer_name, None, None,
-            win32con.DM_IN_PROMPT | win32con.DM_OUT_BUFFER,
+        return win32print.OpenPrinter(
+            printer_name,
+            {"DesiredAccess": win32print.PRINTER_ALL_ACCESS},
+        )
+    except Exception:
+        return win32print.OpenPrinter(printer_name)
+
+
+def _current_devmode(printer_name: str):
+    devmode = _user_devmodes.get(printer_name)
+    if devmode is not None:
+        return devmode
+    handle = _open_printer(printer_name)
+    try:
+        return win32print.GetPrinter(handle, 2)["pDevMode"]
+    finally:
+        win32print.ClosePrinter(handle)
+
+
+def open_printer_settings(printer_name: str, hwnd: int = 0) -> None:
+    """Yazicinin standart Windows ozellikler penceresini acar.
+
+    Kullanicinin penceredeki secimleri sonraki yazdirmalarda kullanilmak
+    uzere saklanir.
+    """
+    devmode = _current_devmode(printer_name)
+    if devmode is None:
+        raise RuntimeError(f"Yazici ayarlari okunamadi: {printer_name}")
+    handle = _open_printer(printer_name)
+    try:
+        result = win32print.DocumentProperties(
+            hwnd, handle, printer_name, devmode, devmode,
+            win32con.DM_IN_BUFFER
+            | win32con.DM_IN_PROMPT
+            | win32con.DM_OUT_BUFFER,
         )
     finally:
         win32print.ClosePrinter(handle)
+    if result == win32con.IDOK:
+        _user_devmodes[printer_name] = devmode
 
 
 def _devmode_for(printer_name: str, width_mm: float, height_mm: float):
     """Yaziciya ozel kagit olcusunu (0.1 mm birimiyle) bildiren DEVMODE."""
-    handle = win32print.OpenPrinter(printer_name)
-    try:
-        devmode = win32print.GetPrinter(handle, 2)["pDevMode"]
-    finally:
-        win32print.ClosePrinter(handle)
+    devmode = _current_devmode(printer_name)
     if devmode is None:
         return None
     devmode.PaperSize = DMPAPER_USER
@@ -108,13 +140,16 @@ def _devmode_for(printer_name: str, width_mm: float, height_mm: float):
 
 
 def _create_dc(printer_name: str, width_mm: float, height_mm: float, custom_paper: bool) -> int:
-    if custom_paper:
-        try:
-            devmode = _devmode_for(printer_name, width_mm, height_mm)
-            if devmode is not None:
-                return win32gui.CreateDC("WINSPOOL", printer_name, devmode)
-        except Exception:
-            pass  # surucu ozel kagidi reddederse varsayilan ayarla devam et
+    try:
+        devmode = (
+            _devmode_for(printer_name, width_mm, height_mm)
+            if custom_paper
+            else _user_devmodes.get(printer_name)
+        )
+        if devmode is not None:
+            return win32gui.CreateDC("WINSPOOL", printer_name, devmode)
+    except Exception:
+        pass  # surucu ozel kagidi reddederse varsayilan ayarla devam et
     return win32gui.CreateDC("WINSPOOL", printer_name, None)
 
 
